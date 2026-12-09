@@ -1,0 +1,10 @@
+{
+  "weights_source": "imagenet",
+  "architecture": "torchvision resnet101",
+  "feature_dim": 3584,
+  "blocks": {
+    "fine": "GAP(layer2) 512",
+    "mid": "GAP(layer3) 1024",
+    "global": "GAP(layer4) 2048"
+  }
+}

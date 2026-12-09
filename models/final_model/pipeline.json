@@ -1,0 +1,47 @@
+{
+  "uncertainty_threshold": 0.5,
+  "prediction_head": "global",
+  "weights_source": "imagenet",
+  "seed": 42,
+  "fusion_head": "logreg",
+  "global_head": "logreg",
+  "val_scores_fusion_candidates": {
+    "svm_rbf_C1": 0.6669639141549254,
+    "svm_rbf_C10": 0.6882555058784567,
+    "logreg": 0.6964315826786015
+  },
+  "val_scores_global_candidates": {
+    "svm_rbf_C1": 0.6938598531472979,
+    "svm_rbf_C10": 0.6870936426116838,
+    "logreg": 0.7176493641067503
+  },
+  "validation": {
+    "fusion_acc": 0.6914285714285714,
+    "fusion_macro_f1": 0.6964315826786015,
+    "global_only_acc": 0.7142857142857143,
+    "global_only_macro_f1": 0.7176493641067503,
+    "selected_head": "global",
+    "uncertainty": {
+      "tau": 0.5,
+      "val_coverage": 0.9314285714285714,
+      "val_acc_on_retained": 0.7300613496932515
+    }
+  },
+  "n_train": 866,
+  "n_val": 175,
+  "views": [
+    "native",
+    "resized",
+    "jpeg75",
+    "blur"
+  ],
+  "image_size": 256,
+  "patch_size": 96,
+  "sklearn": "1.9.1",
+  "numpy": "2.2.6",
+  "class_names": [
+    "REAL",
+    "AI-SYNTHETIC",
+    "AI-EDITED/MIXED"
+  ]
+}

@@ -1,0 +1,57 @@
+seed: 42
+
+paths:                       # all relative to the project folder
+  datasets: datasets
+  processed: datasets/processed
+  features: features
+  models: models
+  results: results
+
+data:
+  image_size: 256            # every image is centre-cropped to NxN (native pixels, no resize unless smaller)
+  patch_size: 96             # local-analysis patch (native pixels)
+  patch_stride: 80           # 256/96/80 -> 3x3 = 9 patches per image
+  max_per_group: 1500        # cap per generator folder / real-source folder
+  split_fractions: {train: 0.70, val: 0.15, test: 0.15}
+  unseen_generators: [openfake_sd-3_5]     # generator folder names kept ONLY for the cross-generator test, e.g. [stylegan2, biggan]
+  unseen_real_sources: []    # real-source folders kept only for the cross-source test
+  random_jpeg_prob: 0.5      # same JPEG policy for ALL classes -> removes file-format shortcut
+  jpeg_quality: [70, 95]
+  mixed:
+    ratio_to_ai: 1.0         # number of AI-EDITED/MIXED images relative to AI-SYNTHETIC images in each split
+    area_fraction: [0.04, 0.30]   # manipulated area as fraction of the image
+    feather_sigma: [1.0, 4.0]
+    real_splice_ratio: 0.25  # hard negatives: real image + patch from ANOTHER real image, labelled REAL
+  healthcare_eval_only: true # healthcare folder is never used for training
+
+views: [native, resized, jpeg75, blur]   # adaptive multi-view set (224x224 each)
+
+backbone:
+  weights: auto              # auto = QUFVD checkpoint if present, else imagenet (needs internet once to download weights)
+  qufvd_checkpoint: models/feature_extractor/resnet101_qufvd.pt
+  batch_size: 16
+
+pretrain:                    # optional QUFVD camera-fingerprint pre-training (training/pretrain_qufvd.py)
+  frames_dir: datasets/qufvd_frames      # <camera_model>/<video_id>__<frame>.jpg
+  epochs: 5
+  batch_size: 16
+  lr: 0.001
+  freeze_until: layer2       # freeze stem..layer2 to make CPU training feasible; "none" trains everything
+  max_frames_per_camera: 1500
+
+training:
+  pca_components: 96
+  patch_pca_components: 128
+  svm_C_grid: [1, 10]
+  patch_label_thresholds: {ai: 0.3, real: 0.02}   # patch is AI if mask coverage >= ai, REAL if <= real, else ignored
+  oof_folds: 5
+  uncertainty: {target_accuracy: 0.95, min_coverage: 0.5, default_threshold: 0.5}
+
+inference:
+  max_tiles_per_axis: 3
+  box_threshold: 0.5
+  min_box_area_px: 400
+
+evaluation:
+  robustness: ["jpeg_q50", "jpeg_q75", "downscale_0.5", "blur_1.5", "noise_5"]
+  robust_max_images: 150
