@@ -1,4 +1,3 @@
-
 """Streamlit demo: streamlit run app.py"""
 import json
 import sys
@@ -36,40 +35,109 @@ def show_fallback_metrics():
         "The figures below are from the previously recorded local evaluation."
     )
 
-    st.subheader("Previously recorded evaluation results")
-
-    results = {
-        "Seen generators": {
+    summary = pd.DataFrame([
+        {
+            "Evaluation": "Seen generators",
             "Samples": 201,
-            "Accuracy": 0.6368,
-            "Macro F1": 0.6320,
-            "Macro AUC": 0.8426,
+            "Accuracy": "63.68%",
+            "Macro F1": "0.6320",
+            "Macro AUC": "0.8426",
         },
-        "Unseen generator test": {
+        {
+            "Evaluation": "Unseen generator test",
             "Samples": 133,
-            "Accuracy": 0.5338,
-            "Macro F1": 0.5359,
-            "Macro AUC": 0.7432,
+            "Accuracy": "53.38%",
+            "Macro F1": "0.5359",
+            "Macro AUC": "0.7432",
         },
-    }
+    ])
 
-    for name, values in results.items():
-        st.markdown(f"**{name}**")
-        cols = st.columns(4)
-        cols[0].metric("Samples", values["Samples"])
-        cols[1].metric("Accuracy", f"{values['Accuracy']:.2%}")
-        cols[2].metric("Macro F1", f"{values['Macro F1']:.4f}")
-        cols[3].metric("Macro AUC", f"{values['Macro AUC']:.4f}")
+    st.subheader("Model performance")
+    st.dataframe(summary, hide_index=True, use_container_width=True)
+
+    st.subheader("Unseen-generator confusion matrix")
+
+    labels = ["REAL", "AI-SYNTHETIC", "AI-MIXED"]
+
+    cm = np.array([
+        [31, 18, 26],
+        [5, 20, 4],
+        [6, 3, 20],
+    ], dtype=int)
+
+    cm_df = pd.DataFrame(
+        cm,
+        index=[f"Actual {name}" for name in labels],
+        columns=[f"Predicted {name}" for name in labels],
+    )
+
+    st.dataframe(
+        cm_df.style.background_gradient(cmap="YlOrRd").format("{:.0f}"),
+        use_container_width=True,
+    )
 
     st.caption(
-        "These are recorded test results, not live measurements. "
-        "The unseen-generator test measures generalisation to a held-out "
-        "generator; it does not establish performance across all image domains."
+        "Rows are actual classes; columns are predicted classes. "
+        "Darker cells indicate larger counts."
+    )
+
+    st.subheader("Class-wise performance (unseen-generator test)")
+
+    tp = np.diag(cm).astype(float)
+    predicted_count = cm.sum(axis=0)
+    actual_count = cm.sum(axis=1)
+
+    precision = np.divide(
+        tp, predicted_count,
+        out=np.zeros_like(tp),
+        where=predicted_count != 0
+    )
+
+    recall = np.divide(
+        tp, actual_count,
+        out=np.zeros_like(tp),
+        where=actual_count != 0
+    )
+
+    f1 = np.divide(
+        2 * precision * recall,
+        precision + recall,
+        out=np.zeros_like(tp),
+        where=(precision + recall) != 0
+    )
+
+    per_class = pd.DataFrame(
+        {
+            "Precision": precision,
+            "Recall": recall,
+            "F1-score": f1,
+            "Support": actual_count.astype(int),
+        },
+        index=labels,
+    )
+
+    st.dataframe(
+        per_class.style.format({
+            "Precision": "{:.4f}",
+            "Recall": "{:.4f}",
+            "F1-score": "{:.4f}",
+            "Support": "{:.0f}",
+        }),
+        use_container_width=True,
+    )
+
+    st.caption(
+        "Class-wise precision, recall and F1 are calculated directly from "
+        "the recorded unseen-generator confusion matrix. These are recorded "
+        "test results, not live measurements. The held-out generator test "
+        "does not establish performance across all image domains."
     )
 
 
 if page == "Detect an image":
+
     st.title("AI-Synthesized Image Detection")
+
     st.caption(
         "Classifies an image as REAL, AI-SYNTHETIC or AI-EDITED/MIXED. "
         "The app uses saved trained models; it does not retrain them."
@@ -90,12 +158,15 @@ if page == "Detect an image":
     )
 
     if up is not None:
+
         try:
             im = Image.open(up)
             im.load()
 
             if im.width * im.height > 100_000_000:
-                raise ValueError("Please upload an image under 100 megapixels.")
+                raise ValueError(
+                    "Please upload an image under 100 megapixels."
+                )
 
             if min(im.size) < 8:
                 raise ValueError("The image is too small to analyse.")
@@ -109,13 +180,16 @@ if page == "Detect an image":
         st.image(im, caption="Uploaded image", width=360)
 
         if st.button("Predict", type="primary"):
+
             try:
                 with st.spinner("Analysing image..."):
                     detector = get_detector()
                     r = detector.predict(im)
 
             except Exception as e:
-                st.error(f"Prediction failed: {type(e).__name__}: {e}")
+                st.error(
+                    f"Prediction failed: {type(e).__name__}: {e}"
+                )
                 st.stop()
 
             img = r["image"]
@@ -146,9 +220,13 @@ if page == "Detect an image":
             )
 
             c1, c2, c3 = st.columns(3)
+
             c1.metric("Prediction", r["label"])
             c2.metric("Confidence", f"{r['confidence'] * 100:.1f}%")
-            c3.metric("Processing time", f"{r['time_s']:.2f} seconds")
+            c3.metric(
+                "Processing time",
+                f"{r['time_s']:.2f} seconds"
+            )
 
             st.caption(
                 "Prediction head: "
@@ -170,6 +248,7 @@ if page == "Detect an image":
                 {"Probability": r["probs"]},
                 index=CLASS_NAMES
             )
+
             st.bar_chart(probability_df)
 
             st.subheader("Visual explanations")
@@ -183,12 +262,18 @@ if page == "Detect an image":
             )
 
             if r["gradcam"] is not None:
+
                 gradcam_image = X.overlay_heat(img, r["gradcam"])
+
                 b.image(
                     gradcam_image,
-                    caption="Grad-CAM: areas influencing the global REAL-vs-AI analysis",
+                    caption=(
+                        "Grad-CAM: areas influencing the global "
+                        "REAL-vs-AI analysis"
+                    ),
                     use_container_width=True
                 )
+
             else:
                 b.info("Grad-CAM explanation is unavailable.")
 
@@ -209,7 +294,10 @@ if page == "Detect an image":
                 patch_image,
                 caption=(
                     "Patch-level AI-like evidence"
-                    + (" — red boxes show candidate regions" if boxes else "")
+                    + (
+                        " — red boxes show candidate regions"
+                        if boxes else ""
+                    )
                 ),
                 use_container_width=True
             )
@@ -233,20 +321,25 @@ if page == "Detect an image":
                 st.markdown("- " + str(line))
 
             with st.expander("Additional model observations"):
+
                 st.markdown("**Global fingerprint measurements**")
+
                 st.json({
                     k: round(float(v), 5)
                     for k, v in r["spectral"].items()
                 })
 
                 st.markdown("**Multi-scale contribution measurements**")
+
                 st.json({
                     k: round(float(v), 4)
                     for k, v in r["scale_contribution"].items()
                 })
 
             with st.expander("Probabilities for individual image tiles"):
+
                 if r["tiles"]:
+
                     tile_data = [
                         {
                             "x": t["x"],
@@ -258,15 +351,20 @@ if page == "Detect an image":
                         }
                         for t in r["tiles"]
                     ]
+
                     st.dataframe(
                         pd.DataFrame(tile_data),
                         use_container_width=True
                     )
+
                 else:
-                    st.info("No individual tile results are available.")
+                    st.info(
+                        "No individual tile results are available."
+                    )
 
 
 elif page == "Evaluation dashboard":
+
     st.title("Model Evaluation Dashboard")
 
     metrics_path = (
@@ -280,32 +378,42 @@ elif page == "Evaluation dashboard":
     try:
         with open(metrics_path, encoding="utf-8") as f:
             metrics = json.load(f)
+
     except Exception as e:
         st.error(f"Could not read the evaluation report: {e}")
         show_fallback_metrics()
         st.stop()
 
     st.write(
-        f"Backbone weights: **{metrics.get('backbone_weights', 'Not recorded')}**"
+        f"Backbone weights: "
+        f"**{metrics.get('backbone_weights', 'Not recorded')}**"
     )
+
     st.write(
         f"Uncertainty threshold: "
         f"**{metrics.get('uncertainty_threshold', 'Not recorded')}**"
     )
 
-    test_names = [k for k in metrics if k.startswith("test_")]
+    test_names = [
+        k for k in metrics
+        if k.startswith("test_")
+    ]
 
     if not test_names:
-        st.info("No test evaluation sections were found in the report.")
+        st.info(
+            "No test evaluation sections were found in the report."
+        )
         st.stop()
 
     for name in test_names:
+
         section = metrics[name]
         proposed = section.get("proposed_3class")
 
         st.header(name.replace("_", " ").title())
 
         if proposed:
+
             cols = st.columns(5)
 
             for col, (label, key) in zip(cols, [
@@ -315,14 +423,18 @@ elif page == "Evaluation dashboard":
                 ("Macro F1", "macro_f1"),
                 ("Macro AUC", "macro_auc_ovr"),
             ]):
+
                 value = proposed.get(key)
+
                 col.metric(
                     label,
                     "n/a" if value is None else f"{value:.3f}"
                 )
 
             if proposed.get("per_class"):
+
                 st.subheader("Per-class performance")
+
                 st.dataframe(
                     pd.DataFrame(proposed["per_class"]).T,
                     use_container_width=True
@@ -339,8 +451,11 @@ elif page == "Evaluation dashboard":
             ("global_only_3class", "Global-only"),
             ("fusion_head_3class", "Global + local fusion"),
         ]:
+
             if key in section:
+
                 head = section[key]
+
                 head_rows[label] = {
                     "Accuracy": head.get("accuracy"),
                     "Macro F1": head.get("macro_f1"),
@@ -348,7 +463,9 @@ elif page == "Evaluation dashboard":
                 }
 
         if head_rows:
+
             st.subheader("Prediction head comparison")
+
             st.dataframe(
                 pd.DataFrame(head_rows).T,
                 use_container_width=True
@@ -357,39 +474,58 @@ elif page == "Evaluation dashboard":
         g1, g2 = st.columns(2)
 
         cm_path = (
-            P(cfg, "results") / "confusion_matrix" / f"cm_{name}.png"
+            P(cfg, "results")
+            / "confusion_matrix"
+            / f"cm_{name}.png"
         )
+
         roc_path = (
-            P(cfg, "results") / "graphs" / f"roc_{name}.png"
+            P(cfg, "results")
+            / "graphs"
+            / f"roc_{name}.png"
         )
 
         if cm_path.exists():
-            g1.image(str(cm_path), caption="Confusion matrix")
+            g1.image(
+                str(cm_path),
+                caption="Confusion matrix"
+            )
 
         if roc_path.exists():
-            g2.image(str(roc_path), caption="ROC curve")
+            g2.image(
+                str(roc_path),
+                caption="ROC curve"
+            )
 
         for tag, data in section.get("binary", {}).items():
+
             st.markdown(f"**Binary comparison — {tag}**")
+
             st.dataframe(
                 pd.DataFrame(data).T,
                 use_container_width=True
             )
 
         if section.get("localisation"):
+
             st.markdown("**Localisation evaluation**")
             st.json(section["localisation"])
 
         if section.get("timing"):
+
             st.markdown("**Processing time**")
             st.json(section["timing"])
 
         generator_path = (
-            P(cfg, "results") / "reports" / f"per_generator_{name}.csv"
+            P(cfg, "results")
+            / "reports"
+            / f"per_generator_{name}.csv"
         )
 
         if generator_path.exists():
+
             st.subheader("Per-generator results")
+
             st.dataframe(
                 pd.read_csv(generator_path),
                 use_container_width=True
@@ -400,16 +536,21 @@ elif page == "Evaluation dashboard":
         "learning_curve.png",
         "pretrain_curves.png"
     ]:
+
         graph_path = P(cfg, "results") / "graphs" / filename
+
         if graph_path.exists():
             st.image(str(graph_path), caption=filename)
 
     if "healthcare_separate" in metrics:
+
         st.header("Separate healthcare experiment")
         st.json(metrics["healthcare_separate"])
 
     if "robustness_seen_test" in metrics:
+
         st.header("Robustness evaluation")
+
         st.dataframe(
             pd.DataFrame(metrics["robustness_seen_test"]).T,
             use_container_width=True
@@ -417,6 +558,7 @@ elif page == "Evaluation dashboard":
 
 
 else:
+
     st.title("About this project")
 
     st.markdown("""
