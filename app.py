@@ -1,604 +1,756 @@
-"""Streamlit demo: streamlit run app.py"""
-import json
+
+"""AI Image Detection - Individual Image Analysis Streamlit App"""
+
 import sys
+import traceback
 from pathlib import Path
+from datetime import datetime
+from io import BytesIO
 
 import numpy as np
 import pandas as pd
 import streamlit as st
 from PIL import Image
 
-ROOT = Path(__file__).resolve().parent
+
+# -------------------------------------------------------------------
+# PROJECT PATHS
+# -------------------------------------------------------------------
+
+APP_DIR = Path(__file__).resolve().parent
+ROOT = APP_DIR.parent if (APP_DIR.parent / "config.yaml").exists() else APP_DIR
 sys.path.insert(0, str(ROOT))
 
 from src.utils import load_config, P, CLASS_NAMES
 from src import explainability as X
 
-st.set_page_config(page_title="AI Image Detection", layout="wide")
+
+# -------------------------------------------------------------------
+# PAGE CONFIGURATION
+# -------------------------------------------------------------------
+
+st.set_page_config(
+    page_title="AI Image Detection",
+    page_icon="🔍",
+    layout="wide",
+)
+
 cfg = load_config(ROOT)
 
 page = st.sidebar.radio(
-    "Page",
-    ["Detect an image", "Evaluation dashboard", "About"]
+    "Navigation",
+    ["Upload & Predict", "Image Analysis Dashboard", "About"],
 )
 
 
-@st.cache_resource(show_spinner="Loading trained models...")
+# -------------------------------------------------------------------
+# SESSION STATE
+# -------------------------------------------------------------------
+
+if "prediction_history" not in st.session_state:
+    st.session_state.prediction_history = []
+
+if "latest_prediction" not in st.session_state:
+    st.session_state.latest_prediction = None
+
+
+# -------------------------------------------------------------------
+# LOAD SAVED DETECTOR
+# -------------------------------------------------------------------
+
+@st.cache_resource(show_spinner="Loading detection system...")
 def get_detector():
     from src.prediction import Detector
     return Detector(ROOT)
 
 
-def show_fallback_metrics():
-    st.info(
-        "The saved evaluation report is not included in this deployment. "
-        "The figures below are from the previously recorded local evaluation."
-    )
+# -------------------------------------------------------------------
+# CONVERSION HELPERS
+# -------------------------------------------------------------------
 
-    summary = pd.DataFrame([
-        {
-            "Evaluation": "Seen generators",
-            "Samples": 201,
-            "Accuracy": "63.68%",
-            "Macro F1": "0.6320",
-            "Macro AUC": "0.8426",
-        },
-        {
-            "Evaluation": "Unseen generator test",
-            "Samples": 133,
-            "Accuracy": "53.38%",
-            "Macro F1": "0.5359",
-            "Macro AUC": "0.7432",
-        },
-    ])
-
-    st.subheader("Model performance")
-    st.dataframe(summary, hide_index=True, use_container_width=True)
-
-    st.subheader("Unseen-generator confusion matrix")
-
-    labels = ["REAL", "AI-SYNTHETIC", "AI-MIXED"]
-
-    cm = np.array([
-        [31, 18, 26],
-        [5, 20, 4],
-        [6, 3, 20],
-    ], dtype=int)
-
-    cm_df = pd.DataFrame(
-        cm,
-        index=[f"Actual {name}" for name in labels],
-        columns=[f"Predicted {name}" for name in labels],
-    )
-
-    st.dataframe(
-        cm_df.style.background_gradient(cmap="YlOrRd").format("{:.0f}"),
-        use_container_width=True,
-    )
-
-    st.caption(
-        "Rows are actual classes; columns are predicted classes. "
-        "Darker cells indicate larger counts."
-    )
-
-    st.subheader("Class-wise performance (unseen-generator test)")
-
-    tp = np.diag(cm).astype(float)
-    predicted_count = cm.sum(axis=0)
-    actual_count = cm.sum(axis=1)
-
-    precision = np.divide(
-        tp, predicted_count,
-        out=np.zeros_like(tp),
-        where=predicted_count != 0
-    )
-
-    recall = np.divide(
-        tp, actual_count,
-        out=np.zeros_like(tp),
-        where=actual_count != 0
-    )
-
-    f1 = np.divide(
-        2 * precision * recall,
-        precision + recall,
-        out=np.zeros_like(tp),
-        where=(precision + recall) != 0
-    )
-
-    per_class = pd.DataFrame(
-        {
-            "Precision": precision,
-            "Recall": recall,
-            "F1-score": f1,
-            "Support": actual_count.astype(int),
-        },
-        index=labels,
-    )
-
-    st.dataframe(
-        per_class.style.format({
-            "Precision": "{:.4f}",
-            "Recall": "{:.4f}",
-            "F1-score": "{:.4f}",
-            "Support": "{:.0f}",
-        }),
-        use_container_width=True,
-    )
-
-    st.caption(
-        "Class-wise precision, recall and F1 are calculated directly from "
-        "the recorded unseen-generator confusion matrix. These are recorded "
-        "test results, not live measurements. The held-out generator test "
-        "does not establish performance across all image domains."
-    )
+def to_numpy(value):
+    """Convert a tensor/array-like value to a NumPy array."""
+    if value is None:
+        return None
+    try:
+        if hasattr(value, "detach"):
+            value = value.detach()
+        if hasattr(value, "cpu"):
+            value = value.cpu()
+        if hasattr(value, "numpy"):
+            value = value.numpy()
+        return np.asarray(value)
+    except Exception:
+        return None
 
 
-if page == "Detect an image":
+def to_pil_image(value, fallback_bytes=None):
+    """Convert PIL, NumPy or tensor image data to a displayable RGB image."""
+    if isinstance(value, Image.Image):
+        return value.convert("RGB")
 
-    st.title("AI-Synthesized Image Detection")
+    array = to_numpy(value)
+    try:
+        if array is None or array.size == 0:
+            raise ValueError("Image data is empty")
 
-    st.caption(
-        "Classifies an image as REAL, AI-SYNTHETIC or AI-EDITED/MIXED. "
-        "The app uses saved trained models; it does not retrain them."
-    )
+        # Remove a single-image batch dimension.
+        if array.ndim == 4:
+            if array.shape[0] == 1:
+                array = array[0]
+            else:
+                raise ValueError(f"Unsupported image batch shape: {array.shape}")
 
-    model_file = P(cfg, "models") / "final_model" / "pipeline.json"
+        # Convert grayscale to RGB.
+        if array.ndim == 2:
+            array = np.repeat(array[:, :, None], 3, axis=2)
 
-    if not model_file.exists():
-        st.error(
-            "Trained model files were not found. "
-            "Please check the deployment models folder."
-        )
-        st.stop()
+        if array.ndim != 3:
+            raise ValueError(f"Unsupported image dimensions: {array.shape}")
 
-    up = st.file_uploader(
-        "Upload an image",
-        type=["jpg", "jpeg", "png", "bmp", "webp", "tif", "tiff"]
-    )
+        # Convert channel-first [C,H,W] to channel-last [H,W,C].
+        if (
+            array.shape[0] in (1, 3, 4)
+            and array.shape[-1] not in (1, 3, 4)
+        ):
+            array = np.transpose(array, (1, 2, 0))
 
-    if up is not None:
+        if array.shape[-1] == 1:
+            array = np.repeat(array, 3, axis=2)
+        elif array.shape[-1] == 4:
+            array = array[:, :, :3]
+        elif array.shape[-1] != 3:
+            raise ValueError(f"Unsupported image channel count: {array.shape}")
 
+        if np.issubdtype(array.dtype, np.floating):
+            array = np.nan_to_num(
+                array, nan=0.0, posinf=255.0, neginf=0.0
+            )
+            low = float(array.min())
+            high = float(array.max())
+            if low >= 0.0 and high <= 1.0:
+                array = array * 255.0
+            elif low >= -1.0 and high <= 1.0:
+                array = (array + 1.0) * 127.5
+            array = np.clip(array, 0, 255).astype(np.uint8)
+        else:
+            array = np.clip(array, 0, 255).astype(np.uint8)
+
+        return Image.fromarray(array, mode="RGB")
+
+    except Exception:
+        if fallback_bytes is not None:
+            return Image.open(BytesIO(fallback_bytes)).convert("RGB")
+        raise
+
+
+def normalise_name(value):
+    """Normalise class names to make harmless naming variations match."""
+    name = "".join(ch.lower() for ch in str(value) if ch.isalnum())
+    aliases = {
+        "aimixed": "aieditedmixed",
+        "aimixedimage": "aieditedmixed",
+    }
+    return aliases.get(name, name)
+
+
+def safe_float(value, default=0.0):
+    """Safely convert a scalar or a class-keyed dictionary value to float."""
+    if isinstance(value, dict):
+        for key in ("probability", "prob", "confidence", "score", "value"):
+            if key in value:
+                return safe_float(value[key], default)
+        numeric = [
+            safe_float(v, default)
+            for v in value.values()
+            if isinstance(v, (int, float, np.number))
+        ]
+        return max(numeric) if numeric else default
+
+    if isinstance(value, (list, tuple, np.ndarray)):
+        arr = to_numpy(value)
+        if arr is not None and arr.size == 1:
+            return safe_float(arr.reshape(-1)[0], default)
+        return default
+
+    try:
+        return float(value)
+    except (TypeError, ValueError, OverflowError):
+        return default
+
+
+def get_probabilities(raw):
+    """Return probabilities in the exact order of CLASS_NAMES."""
+    if isinstance(raw, dict):
+        lookup = {normalise_name(k): v for k, v in raw.items()}
+        values = [
+            safe_float(lookup.get(normalise_name(class_name), 0.0))
+            for class_name in CLASS_NAMES
+        ]
+        if not any(values):
+            values = [safe_float(v) for v in raw.values()]
+    else:
+        arr = to_numpy(raw)
+        values = [] if arr is None else arr.reshape(-1).tolist()
+
+    values = [safe_float(v) for v in values[: len(CLASS_NAMES)]]
+    values += [0.0] * (len(CLASS_NAMES) - len(values))
+    return values
+
+
+def probabilities_as_percent(raw):
+    values = get_probabilities(raw)
+    if values and max(values) <= 1.000001:
+        return [v * 100.0 for v in values]
+    return values
+
+
+def get_confidence(result):
+    raw = result.get("confidence", 0.0)
+    label = normalise_name(result.get("label", ""))
+
+    if isinstance(raw, dict):
+        lookup = {normalise_name(k): v for k, v in raw.items()}
+        if label in lookup:
+            confidence = safe_float(lookup[label])
+        else:
+            probs = get_probabilities(result.get("probs", []))
+            confidence = max(probs) if probs else 0.0
+    else:
+        confidence = safe_float(raw)
+
+    if 0.0 <= confidence <= 1.0:
+        confidence *= 100.0
+    return max(0.0, min(confidence, 100.0))
+
+
+def class_colour(label):
+    colours = {
+        "REAL": "#238636",
+        "AI-SYNTHETIC": "#c0392b",
+        "AI-EDITED/MIXED": "#d68910",
+        "AI-MIXED": "#d68910",
+        "UNCERTAIN": "#6c757d",
+    }
+    return colours.get(str(label), "#6c757d")
+
+
+def safe_explanation(result):
+    explanation = result.get("explanation", [])
+    if isinstance(explanation, str):
+        return [explanation]
+    if isinstance(explanation, (list, tuple)):
+        return [str(item) for item in explanation]
+    return []
+
+
+def get_overlay(base_image, heatmap, boxes=None):
+    """Create an explanation overlay, returning None if it cannot be drawn."""
+    if heatmap is None:
+        return None
+    try:
+        overlay = X.overlay_heat(base_image, heatmap)
+        if boxes:
+            overlay = X.draw_boxes(overlay, boxes)
+        return to_pil_image(overlay)
+    except Exception:
         try:
-            im = Image.open(up)
-            im.load()
+            raw_base = np.asarray(base_image)
+            overlay = X.overlay_heat(raw_base, heatmap)
+            if boxes:
+                overlay = X.draw_boxes(overlay, boxes)
+            return to_pil_image(overlay)
+        except Exception:
+            return None
 
-            if im.width * im.height > 100_000_000:
-                raise ValueError(
-                    "Please upload an image under 100 megapixels."
-                )
 
-            if min(im.size) < 8:
-                raise ValueError("The image is too small to analyse.")
+# -------------------------------------------------------------------
+# IMAGE ANALYSIS PROCESS DIAGRAM
+# -------------------------------------------------------------------
 
-            im = im.convert("RGB")
+def show_process_diagram():
+    st.subheader("How Does Image Detection Work?")
 
-        except Exception as e:
-            st.error(f"Could not read this image: {e}")
-            st.stop()
+    steps = [
+        ("1. Upload", "Choose an image"),
+        ("2. Prepare", "Image preprocessing"),
+        ("3. Analyse", "Examine image patterns"),
+        ("4. Predict", "Estimate class probabilities"),
+        ("5. Explain", "Show visual evidence"),
+    ]
 
-        st.image(im, caption="Uploaded image", width=360)
-
-        if st.button("Predict", type="primary"):
-
-            try:
-                with st.spinner("Analysing image..."):
-                    detector = get_detector()
-                    r = detector.predict(im)
-
-            except Exception as e:
-                st.error(
-                    f"Prediction failed: {type(e).__name__}: {e}"
-                )
-                st.stop()
-
-            img = r["image"]
-
-            colours = {
-                "REAL": "#1b8a3a",
-                "AI-SYNTHETIC": "#c0392b",
-                "AI-EDITED/MIXED": "#d68910",
-                "UNCERTAIN": "#6c757d",
-            }
-
-            colour = colours.get(r["label"], "#6c757d")
-
+    cols = st.columns(5)
+    for col, (heading, description) in zip(cols, steps):
+        with col:
             st.markdown(
                 f"""
-                <div style="
-                    padding:14px;
-                    border-radius:10px;
-                    background:{colour};
-                    color:white;
-                    font-size:26px;
-                    font-weight:700;
-                    text-align:center">
-                    {r["label"]}
+                <div style="border:1px solid #8888;padding:13px 6px;
+                    border-radius:10px;text-align:center;min-height:85px;">
+                    <b>{heading}</b><br><small>{description}</small>
                 </div>
                 """,
                 unsafe_allow_html=True,
             )
 
-            c1, c2, c3 = st.columns(3)
+    st.caption(
+        "The system prepares the image, analyses its patterns, predicts a class, "
+        "and displays visual evidence for that image."
+    )
 
-            c1.metric("Prediction", r["label"])
-            c2.metric("Confidence", f"{r['confidence'] * 100:.1f}%")
-            c3.metric(
-                "Processing time",
-                f"{r['time_s']:.2f} seconds"
+
+# -------------------------------------------------------------------
+# INDIVIDUAL IMAGE REPORT
+# -------------------------------------------------------------------
+
+def render_image_report(record):
+    result = record["result"]
+    label = str(result.get("label", "UNKNOWN"))
+    confidence = get_confidence(result)
+    probabilities = probabilities_as_percent(result.get("probs", []))
+
+    # Always convert model image output (PIL, NumPy or tensor) to PIL.
+    image = to_pil_image(result.get("image"), record["image_bytes"])
+
+    st.subheader("Prediction")
+    st.markdown(
+        f"""
+        <div style="background:{class_colour(label)};padding:16px;
+            border-radius:10px;color:white;text-align:center;
+            font-size:27px;font-weight:bold;">
+            {label}
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+    c1, c2, c3 = st.columns(3)
+    c1.metric("Confidence", f"{confidence:.2f}%")
+    c2.metric("Processing Time", f"{safe_float(result.get('time_s')):.2f} sec")
+    c3.metric("Image Size", f"{image.width} × {image.height}")
+
+    st.caption(
+        "Confidence shows how strongly the model favours its selected class. "
+        "It is not a guarantee that the image is genuine or that the prediction is correct."
+    )
+
+    st.divider()
+
+    # Uploaded image and class probabilities.
+    st.subheader("Uploaded Image and Class Probabilities")
+    left, right = st.columns([1, 1])
+    with left:
+        st.image(image, caption=record["filename"], use_container_width=True)
+
+    with right:
+        probability_df = pd.DataFrame(
+            {"Probability (%)": probabilities}, index=CLASS_NAMES
+        )
+        st.bar_chart(probability_df)
+        st.dataframe(
+            probability_df.style.format("{:.2f}%"),
+            use_container_width=True,
+        )
+        st.caption(
+            "This chart shows the probabilities assigned to REAL, AI-SYNTHETIC "
+            "and AI-MIXED for this uploaded image."
+        )
+
+    st.divider()
+
+    # Prediction explanation.
+    st.subheader("Why Did the System Give This Result?")
+    if result.get("uncertain", False):
+        st.warning(
+            "The model's result is below its selected confidence threshold. "
+            "Please interpret this prediction cautiously."
+        )
+
+    explanations = safe_explanation(result)
+    if explanations:
+        for line in explanations:
+            st.markdown(line)
+    else:
+        st.info("No additional written explanation was returned for this image.")
+
+    st.divider()
+
+    # Visual evidence.
+    st.subheader("Visual Evidence")
+    a, b, c = st.columns(3)
+
+    with a:
+        st.image(image, caption="Original Image", use_container_width=True)
+        st.caption("The image selected and uploaded by the user.")
+
+    with b:
+        gradcam_overlay = get_overlay(image, result.get("gradcam"))
+        if gradcam_overlay is not None:
+            st.image(
+                gradcam_overlay,
+                caption="Grad-CAM Explanation",
+                use_container_width=True,
             )
-
             st.caption(
-                "Prediction head: "
-                f"**{detector.bundle.meta.get('prediction_head', 'global')}**. "
-                "This is the selected classification model."
+                "Highlights areas that influenced the global REAL-versus-AI analysis."
             )
+        else:
+            st.info("Grad-CAM evidence is unavailable for this image.")
 
-            if r["uncertain"]:
-                st.warning(
-                    f"The highest class probability is below the "
-                    f"validation-selected threshold ({r['threshold']:.2f}). "
-                    f"The most likely class is **{r['top_class']}**, "
-                    "but the system cannot make a confident prediction."
-                )
-
-            st.subheader("Class probabilities")
-
-            probability_df = pd.DataFrame(
-                {"Probability": r["probs"]},
-                index=CLASS_NAMES
+    with c:
+        label_is_mixed = label in ("AI-EDITED/MIXED", "AI-MIXED")
+        boxes = result.get("boxes", []) if label_is_mixed else []
+        patch_overlay = get_overlay(
+            image, result.get("patch_map"), boxes=boxes
+        )
+        if patch_overlay is not None:
+            st.image(
+                patch_overlay,
+                caption="Local Patch Evidence",
+                use_container_width=True,
             )
-
-            st.bar_chart(probability_df)
-
-            st.subheader("Visual explanations")
-
-            a, b, c = st.columns(3)
-
-            a.image(
-                img,
-                caption="Original image analysed by the model",
-                use_container_width=True
+            st.caption(
+                "Brighter areas indicate stronger patch-level evidence. "
+                "Red boxes mark candidate regions when available for an AI-MIXED result."
             )
+        else:
+            st.info("Local patch evidence is unavailable for this image.")
 
-            if r["gradcam"] is not None:
+    st.caption(
+        "Visual explanations show model evidence. They do not prove that a specific "
+        "part of the image was edited."
+    )
 
-                gradcam_image = X.overlay_heat(img, r["gradcam"])
+    st.divider()
 
-                b.image(
-                    gradcam_image,
-                    caption=(
-                        "Grad-CAM: areas influencing the global "
-                        "REAL-vs-AI analysis"
-                    ),
-                    use_container_width=True
-                )
+    # Tile-wise analysis and curve.
+    st.subheader("Image Tile Analysis")
+    tiles = result.get("tiles", [])
 
+    if tiles:
+        tile_rows = []
+        curve_rows = []
+        tile_labels = []
+
+        for index, tile in enumerate(tiles, start=1):
+            tile_values = probabilities_as_percent(tile.get("probs", []))
+            if tile_values:
+                predicted_class = CLASS_NAMES[int(np.argmax(tile_values))]
             else:
-                b.info("Grad-CAM explanation is unavailable.")
+                predicted_class = "Unavailable"
 
-            # Local patch evidence is separate from the final classifier.
-            patch_image = X.overlay_heat(img, r["patch_map"])
+            tile_labels.append(predicted_class)
 
-            # Draw boxes only for an AI-EDITED/MIXED prediction.
-            boxes = (
-                r.get("boxes", [])
-                if r["label"] == "AI-EDITED/MIXED"
-                else []
-            )
+            row = {
+                "Tile": index,
+                "X position": tile.get("x", "N/A"),
+                "Y position": tile.get("y", "N/A"),
+                "Predicted class": predicted_class,
+            }
 
-            if boxes:
-                patch_image = X.draw_boxes(patch_image, boxes)
+            curve_row = {"Tile": index}
 
-            c.image(
-                patch_image,
-                caption=(
-                    "Patch-level AI-like evidence"
-                    + (
-                        " — red boxes show candidate regions"
-                        if boxes else ""
-                    )
-                ),
-                use_container_width=True
-            )
+            for class_name, value in zip(CLASS_NAMES, tile_values):
+                row[class_name] = round(value, 2)
+                curve_row[class_name] = value
 
+            tile_rows.append(row)
+            curve_rows.append(curve_row)
+
+        st.metric("Analysed Tiles", len(tiles))
+        st.dataframe(
+            pd.DataFrame(tile_rows),
+            hide_index=True,
+            use_container_width=True,
+        )
+        st.caption(
+            "Each row represents a smaller region of this uploaded image. "
+            "Probabilities show the model's output for that tile."
+        )
+
+        if curve_rows:
+            st.subheader("Tile-wise Probability Curve")
+            curve_df = pd.DataFrame(curve_rows).set_index("Tile")
+            st.line_chart(curve_df)
             st.caption(
-                "Important: The patch map shows AI-like patterns detected "
-                "within image patches. It is not a pixel-exact edit mask and "
-                "does not prove that a particular area was modified. "
-                "Grad-CAM explains a separate global REAL-vs-AI analysis."
+                "This curve shows how the class probabilities change from one "
+                "image tile to another. It describes this image only."
             )
 
-            if r["label"] != "AI-EDITED/MIXED":
-                st.caption(
-                    "No red candidate-region boxes are displayed because "
-                    "the final prediction is not AI-EDITED/MIXED."
-                )
-
-            st.subheader("Why this prediction?")
-
-            for line in r.get("explanation", []):
-                st.markdown("- " + str(line))
-
-            with st.expander("Additional model observations"):
-
-                st.markdown("**Global fingerprint measurements**")
-
-                st.json({
-                    k: round(float(v), 5)
-                    for k, v in r["spectral"].items()
-                })
-
-                st.markdown("**Multi-scale contribution measurements**")
-
-                st.json({
-                    k: round(float(v), 4)
-                    for k, v in r["scale_contribution"].items()
-                })
-
-            with st.expander("Probabilities for individual image tiles"):
-
-                if r["tiles"]:
-
-                    tile_data = [
-                        {
-                            "x": t["x"],
-                            "y": t["y"],
-                            **dict(zip(
-                                CLASS_NAMES,
-                                np.round(t["probs"], 3)
-                            ))
-                        }
-                        for t in r["tiles"]
-                    ]
-
-                    st.dataframe(
-                        pd.DataFrame(tile_data),
-                        use_container_width=True
-                    )
-
-                else:
-                    st.info(
-                        "No individual tile results are available."
-                    )
-
-
-elif page == "Evaluation dashboard":
-
-    st.title("Model Evaluation Dashboard")
-
-    metrics_path = (
-        P(cfg, "results") / "reports" / "metrics.json"
-    )
-
-    if not metrics_path.exists():
-        show_fallback_metrics()
-        st.stop()
-
-    try:
-        with open(metrics_path, encoding="utf-8") as f:
-            metrics = json.load(f)
-
-    except Exception as e:
-        st.error(f"Could not read the evaluation report: {e}")
-        show_fallback_metrics()
-        st.stop()
-
-    st.write(
-        f"Backbone weights: "
-        f"**{metrics.get('backbone_weights', 'Not recorded')}**"
-    )
-
-    st.write(
-        f"Uncertainty threshold: "
-        f"**{metrics.get('uncertainty_threshold', 'Not recorded')}**"
-    )
-
-    test_names = [
-        k for k in metrics
-        if k.startswith("test_")
-    ]
-
-    if not test_names:
-        st.info(
-            "No test evaluation sections were found in the report."
-        )
-        st.stop()
-
-    for name in test_names:
-
-        section = metrics[name]
-        proposed = section.get("proposed_3class")
-
-        st.header(name.replace("_", " ").title())
-
-        if proposed:
-
-            cols = st.columns(5)
-
-            for col, (label, key) in zip(cols, [
-                ("Accuracy", "accuracy"),
-                ("Macro precision", "macro_precision"),
-                ("Macro recall", "macro_recall"),
-                ("Macro F1", "macro_f1"),
-                ("Macro AUC", "macro_auc_ovr"),
-            ]):
-
-                value = proposed.get(key)
-
-                col.metric(
-                    label,
-                    "n/a" if value is None else f"{value:.3f}"
-                )
-
-            if proposed.get("per_class"):
-
-                st.subheader("Per-class performance")
-
-                st.dataframe(
-                    pd.DataFrame(proposed["per_class"]).T,
-                    use_container_width=True
-                )
-
-        st.markdown(
-            f"**Selected prediction head:** "
-            f"`{section.get('prediction_head', 'Not recorded')}`"
+        st.subheader("Tile Prediction Frequency")
+        tile_counts = pd.Series(tile_labels).value_counts()
+        st.bar_chart(pd.DataFrame({"Number of tiles": tile_counts}))
+        st.caption(
+            "This chart counts the predicted labels among the tiles of this image."
         )
 
-        head_rows = {}
+    else:
+        st.info("Individual tile predictions were not returned for this image.")
 
-        for key, label in [
-            ("global_only_3class", "Global-only"),
-            ("fusion_head_3class", "Global + local fusion"),
-        ]:
+    st.divider()
 
-            if key in section:
+    # Patch-map histogram.
+    st.subheader("Local Patch Evidence Histogram")
+    patch_array = to_numpy(result.get("patch_map"))
 
-                head = section[key]
+    if patch_array is not None and patch_array.size:
+        patch_array = np.asarray(patch_array, dtype=float)
+        patch_array = patch_array[np.isfinite(patch_array)]
 
-                head_rows[label] = {
-                    "Accuracy": head.get("accuracy"),
-                    "Macro F1": head.get("macro_f1"),
-                    "Macro AUC": head.get("macro_auc_ovr"),
-                }
+        if patch_array.size:
+            low = float(patch_array.min())
+            high = float(patch_array.max())
 
-        if head_rows:
+            if high > low:
+                normalised = (patch_array - low) / (high - low)
+            else:
+                normalised = np.zeros_like(patch_array)
 
-            st.subheader("Prediction head comparison")
-
-            st.dataframe(
-                pd.DataFrame(head_rows).T,
-                use_container_width=True
+            counts, _ = np.histogram(
+                normalised, bins=np.linspace(0.0, 1.0, 6)
             )
 
-        g1, g2 = st.columns(2)
-
-        cm_path = (
-            P(cfg, "results")
-            / "confusion_matrix"
-            / f"cm_{name}.png"
-        )
-
-        roc_path = (
-            P(cfg, "results")
-            / "graphs"
-            / f"roc_{name}.png"
-        )
-
-        if cm_path.exists():
-            g1.image(
-                str(cm_path),
-                caption="Confusion matrix"
+            histogram_df = pd.DataFrame(
+                {"Number of patch values": counts},
+                index=["0.0–0.2", "0.2–0.4", "0.4–0.6", "0.6–0.8", "0.8–1.0"],
             )
 
-        if roc_path.exists():
-            g2.image(
-                str(roc_path),
-                caption="ROC curve"
+            st.bar_chart(histogram_df)
+            st.caption(
+                "This histogram groups the patch-map values for this image by "
+                "relative evidence strength. It is not a training-dataset histogram."
             )
+        else:
+            st.info("No valid patch-map values were returned.")
+    else:
+        st.info("A patch evidence histogram is unavailable for this image.")
 
-        for tag, data in section.get("binary", {}).items():
+    st.divider()
 
-            st.markdown(f"**Binary comparison — {tag}**")
+    # Image pattern measurements.
+    st.subheader("Image Pattern Analysis")
+    spectral = result.get("spectral", {})
 
-            st.dataframe(
-                pd.DataFrame(data).T,
-                use_container_width=True
-            )
+    if isinstance(spectral, dict) and spectral:
+        rows = []
 
-        if section.get("localisation"):
-
-            st.markdown("**Localisation evaluation**")
-            st.json(section["localisation"])
-
-        if section.get("timing"):
-
-            st.markdown("**Processing time**")
-            st.json(section["timing"])
-
-        generator_path = (
-            P(cfg, "results")
-            / "reports"
-            / f"per_generator_{name}.csv"
-        )
-
-        if generator_path.exists():
-
-            st.subheader("Per-generator results")
-
-            st.dataframe(
-                pd.read_csv(generator_path),
-                use_container_width=True
-            )
-
-    for filename in [
-        "baseline_vs_proposed_f1.png",
-        "learning_curve.png",
-        "pretrain_curves.png"
-    ]:
-
-        graph_path = P(cfg, "results") / "graphs" / filename
-
-        if graph_path.exists():
-            st.image(str(graph_path), caption=filename)
-
-    if "healthcare_separate" in metrics:
-
-        st.header("Separate healthcare experiment")
-        st.json(metrics["healthcare_separate"])
-
-    if "robustness_seen_test" in metrics:
-
-        st.header("Robustness evaluation")
+        for key, value in spectral.items():
+            if isinstance(value, dict):
+                for nested_key, nested_value in value.items():
+                    rows.append({
+                        "Measurement": f"{key} - {nested_key}",
+                        "Value": str(nested_value),
+                    })
+            else:
+                rows.append({"Measurement": str(key), "Value": str(value)})
 
         st.dataframe(
-            pd.DataFrame(metrics["robustness_seen_test"]).T,
-            use_container_width=True
+            pd.DataFrame(rows),
+            hide_index=True,
+            use_container_width=True,
+        )
+        st.caption(
+            "These measurements describe frequency-related image patterns and noise. "
+            "They provide supporting information and do not decide the prediction alone."
+        )
+    else:
+        st.info("Additional image pattern measurements are unavailable.")
+
+    scale = result.get("scale_contribution", {})
+
+    if isinstance(scale, dict) and scale:
+        st.subheader("Multi-scale Image Information")
+        st.dataframe(
+            pd.DataFrame([
+                {"Measurement": str(k), "Value": str(v)}
+                for k, v in scale.items()
+            ]),
+            hide_index=True,
+            use_container_width=True,
+        )
+        st.caption(
+            "These values show additional measurements from different image representations."
         )
 
+    st.divider()
+    st.caption(
+        f"Image: {record['filename']} | Analysed at: {record['time']}"
+    )
+
+
+# -------------------------------------------------------------------
+# IMAGE ANALYSIS DASHBOARD
+# -------------------------------------------------------------------
+
+if page == "Image Analysis Dashboard":
+    st.title("Individual Image Analysis Dashboard")
+    st.write(
+        "View the prediction, confidence, visual evidence and detailed report "
+        "for your uploaded image."
+    )
+
+    history = st.session_state.prediction_history
+
+    if not history:
+        st.info(
+            "No prediction is available. Open Upload & Predict, upload an image "
+            "and click Predict."
+        )
+    else:
+        st.subheader("Latest Image Report")
+        render_image_report(history[0])
+
+        if len(history) > 1:
+            st.divider()
+            st.header("Previous Image Reports")
+
+            selected_index = st.selectbox(
+                "Select a previously uploaded image",
+                options=list(range(len(history))),
+                format_func=lambda i: (
+                    f"{history[i]['filename']} | {history[i]['label']} | "
+                    f"{history[i]['time']}"
+                ),
+                key="previous_image_selection",
+            )
+
+            if selected_index != 0:
+                st.divider()
+                st.subheader("Selected Image Report")
+                render_image_report(history[selected_index])
+
+
+# -------------------------------------------------------------------
+# UPLOAD AND PREDICT PAGE
+# -------------------------------------------------------------------
+
+elif page == "Upload & Predict":
+    st.title("AI-Synthesized Image Detection")
+    st.write(
+        "Upload an image to analyse whether it contains REAL, AI-SYNTHETIC "
+        "or AI-EDITED/MIXED patterns."
+    )
+    st.caption(
+        "The application uses the saved model. Uploading an image does not retrain it."
+    )
+
+    model_file = P(cfg, "models") / "final_model" / "pipeline.json"
+
+    if not model_file.exists():
+        st.error(f"Trained model file not found: {model_file}")
+        st.stop()
+
+    show_process_diagram()
+    st.divider()
+    st.subheader("Upload Your Image")
+
+    uploaded_file = st.file_uploader(
+        "Choose an image",
+        type=["jpg", "jpeg", "png", "bmp", "webp", "tif", "tiff"],
+        key="uploaded_image",
+    )
+
+    image_to_predict = None
+
+    if uploaded_file is not None:
+        try:
+            image_to_predict = Image.open(
+                BytesIO(uploaded_file.getvalue())
+            ).convert("RGB")
+
+            if image_to_predict.width * image_to_predict.height > 100_000_000:
+                raise ValueError("Please upload an image under 100 megapixels.")
+
+            if min(image_to_predict.size) < 8:
+                raise ValueError("The uploaded image is too small to analyse.")
+
+            st.image(
+                image_to_predict,
+                caption="Selected Image",
+                width=450,
+            )
+
+        except Exception as error:
+            st.error(f"Could not read image: {error}")
+            image_to_predict = None
+
+    if st.button(
+        "Predict Image",
+        type="primary",
+        disabled=(image_to_predict is None),
+    ):
+        try:
+            with st.spinner("Analysing your image..."):
+                detector = get_detector()
+                result = detector.predict(image_to_predict)
+
+            image_buffer = BytesIO()
+            image_to_predict.save(image_buffer, format="PNG")
+            image_bytes = image_buffer.getvalue()
+
+            record = {
+                "filename": uploaded_file.name,
+                "time": datetime.now().strftime("%d-%m-%Y %H:%M:%S"),
+                "label": str(result.get("label", "UNKNOWN")),
+                "confidence": get_confidence(result),
+                "processing_time": safe_float(result.get("time_s")),
+                "image_bytes": image_bytes,
+                "result": result,
+            }
+
+            # Keep the latest 10 predictions in this browser session.
+            st.session_state.prediction_history.insert(0, record)
+            st.session_state.prediction_history = (
+                st.session_state.prediction_history[:10]
+            )
+            st.session_state.latest_prediction = record
+
+            st.success("Image analysis completed successfully.")
+            st.metric("Predicted Class", record["label"])
+            st.metric("Confidence", f"{record['confidence']:.2f}%")
+            st.info(
+                "Open Image Analysis Dashboard to view the full report, "
+                "visual explanations, tile curve and histogram."
+            )
+
+        except Exception as error:
+            st.error(f"Prediction failed: {type(error).__name__}: {error}")
+            st.code(traceback.format_exc())
+
+
+# -------------------------------------------------------------------
+# ABOUT PAGE
+# -------------------------------------------------------------------
 
 else:
+    st.title("About This Application")
+    st.markdown(
+        """
+        ### AI-Synthesized Image Detection
 
-    st.title("About this project")
+        This application analyses uploaded images for patterns associated
+        with real and AI-generated imagery.
 
-    st.markdown("""
-    ### AI-Synthesized Image Detection
+        ### Prediction labels
+        - **REAL:** The model classifies the image as real.
+        - **AI-SYNTHETIC:** The model classifies the image as AI-generated.
+        - **AI-EDITED/MIXED:** The model identifies patterns associated with
+          a mixture of real and AI-related image content.
+        - **UNCERTAIN:** The model does not have enough confidence for a
+          reliable class prediction.
 
-    This project explores the detection of real and AI-generated images
-    using multi-scale image features and explainable AI techniques.
+        ### Visual explanations
+        - **Grad-CAM:** Highlights areas influencing the global REAL-versus-AI analysis.
+        - **Local patch map:** Shows AI-like patterns across smaller image regions.
+        - **Red boxes:** Show candidate regions when an AI-MIXED prediction has
+          candidate boxes available.
 
-    ### What the application does
+        ### Limitations
+        Visual evidence is not proof of editing or exact pixel-level localisation.
+        This application does not verify identity documents, certificates,
+        personal information or official document authenticity. It is not intended
+        for medical diagnosis.
 
-    - **REAL:** The model classifies the image as real.
-    - **AI-SYNTHETIC:** The model classifies the image as AI-generated.
-    - **AI-EDITED/MIXED:** The model classifies the image as containing
-      mixed real and AI-related content.
-    - **UNCERTAIN:** The model does not have enough confidence to make
-      a reliable class prediction.
-
-    ### Explanation methods
-
-    - **Grad-CAM:** Highlights image areas influencing the global
-      REAL-vs-AI analysis.
-    - **Patch evidence map:** Displays AI-like patterns detected
-      across image patches.
-    - **Red boxes:** Display candidate regions only when the final
-      prediction is AI-EDITED/MIXED and candidate boxes are available.
-
-    ### Important limitations
-
-    The highlighted regions are model evidence, not proof of editing
-    or exact pixel-level localisation. Performance can vary across
-    image sources, generators, compression methods and image types.
-
-    The model has been evaluated on the available project datasets.
-    It has not been established as reliable for every image domain
-    or for medical diagnosis.
-
-    ### Technology
-
-    Python, PyTorch, ResNet101, Scikit-learn, OpenCV and Streamlit.
-
-    This application loads saved model files. It does not train the
-    model when a user uploads an image.
-    """)
+        The application uses saved model files and does not retrain the model
+        when an image is uploaded.
+        """
+    )
