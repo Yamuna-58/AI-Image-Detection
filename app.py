@@ -36,8 +36,9 @@ st.set_page_config(
 
 cfg = load_config(ROOT)
 
+
 # -------------------------------------------------------------------
-# PROFESSIONAL DASHBOARD THEME (UI ONLY - MODEL LOGIC UNCHANGED)
+# PROFESSIONAL DASHBOARD THEME
 # -------------------------------------------------------------------
 
 st.markdown(
@@ -228,21 +229,18 @@ def to_pil_image(value, fallback_bytes=None):
         if array is None or array.size == 0:
             raise ValueError("Image data is empty")
 
-        # Remove a single-image batch dimension.
         if array.ndim == 4:
             if array.shape[0] == 1:
                 array = array[0]
             else:
                 raise ValueError(f"Unsupported image batch shape: {array.shape}")
 
-        # Convert grayscale to RGB.
         if array.ndim == 2:
             array = np.repeat(array[:, :, None], 3, axis=2)
 
         if array.ndim != 3:
             raise ValueError(f"Unsupported image dimensions: {array.shape}")
 
-        # Convert channel-first [C,H,W] to channel-last [H,W,C].
         if (
             array.shape[0] in (1, 3, 4)
             and array.shape[-1] not in (1, 3, 4)
@@ -311,6 +309,8 @@ def safe_float(value, default=0.0):
         return float(value)
     except (TypeError, ValueError, OverflowError):
         return default
+
+
 def get_probabilities(raw):
     """Return probabilities in the exact order of CLASS_NAMES."""
     if isinstance(raw, dict):
@@ -431,7 +431,7 @@ def show_process_diagram():
 
 
 # -------------------------------------------------------------------
-# DATASET-LEVEL EVALUATION (NOT PER-IMAGE METRICS)
+# DATASET-LEVEL EVALUATION
 # -------------------------------------------------------------------
 
 def render_dataset_metrics():
@@ -481,8 +481,6 @@ def render_image_report(record):
     confidence = get_confidence(result)
     probabilities = probabilities_as_percent(result.get("probs", []))
 
-    # Keep the original upload as the source of truth. The detector may resize
-    # very small images before analysis, so preserve and label both versions.
     source_image = Image.open(BytesIO(record["image_bytes"])).convert("RGB")
     image = to_pil_image(result.get("image"), record["image_bytes"])
 
@@ -510,9 +508,13 @@ def render_image_report(record):
 
     st.markdown("**Analysis flow**")
     flow_cols = st.columns(5)
-    flow_steps = [("1 · Upload", "Your image"), ("2 · Prepare", "Resize / tiles"),
-                  ("3 · Analyse", "Global + local patterns"), ("4 · Predict", "3 class scores"),
-                  ("5 · Explain", "Heatmap + patch map")]
+    flow_steps = [
+        ("1 · Upload", "Your image"),
+        ("2 · Prepare", "Resize / tiles"),
+        ("3 · Analyse", "Global + local patterns"),
+        ("4 · Predict", "3 class scores"),
+        ("5 · Explain", "Heatmap + patch map"),
+    ]
     for col, (heading, detail) in zip(flow_cols, flow_steps):
         with col:
             st.markdown(
@@ -523,7 +525,6 @@ def render_image_report(record):
 
     st.divider()
 
-    # Uploaded image and class probabilities.
     st.subheader("Uploaded Image and Class Probabilities")
     left, right = st.columns([1, 1])
     with left:
@@ -550,7 +551,6 @@ def render_image_report(record):
 
     st.divider()
 
-    # Plain-language explanation for a non-technical reader.
     st.subheader("Why Did the System Give This Result?")
     top_index = int(np.argmax(probabilities)) if probabilities else 0
     top_class = CLASS_NAMES[top_index] if probabilities else str(result.get("top_class", "UNKNOWN"))
@@ -579,6 +579,7 @@ def render_image_report(record):
             f"{gap:.1f} percentage points. A small gap means the model found the classes "
             "hard to separate."
         )
+
     st.markdown(
         "**What the image evidence means:** Grad-CAM highlights areas used by the "
         "global real-versus-AI analysis. The patch map highlights local areas with "
@@ -593,8 +594,6 @@ def render_image_report(record):
 
     st.divider()
 
-    # Visual evidence: clearly identify the source upload and the exact
-    # image representation used by the detector for overlays.
     st.subheader("Visual Evidence — Generated From Your Uploaded Image")
     st.info(
         f"Source file: {record['filename']} | "
@@ -662,7 +661,6 @@ def render_image_report(record):
 
     st.divider()
 
-    # Tile-wise analysis and curve.
     st.subheader("Image Tile Analysis — This Uploaded Image Only")
     st.caption(
         f"Each tile below comes from the analysed representation of {record['filename']}; "
@@ -729,14 +727,19 @@ def render_image_report(record):
 
     else:
         st.info("Individual tile predictions were not returned for this image.")
+
     st.divider()
 
-    # Patch-map histogram.
+    # ----------------------------------------------------------------
+    # PATCH-MAP HISTOGRAM - FIXED POSITIVE Y-AXIS
+    # ----------------------------------------------------------------
+
     st.subheader("Local Patch Evidence Histogram — This Uploaded Image Only")
     st.caption(
         f"Histogram values are calculated from the patch map for {record['filename']}, "
         "not from the training dataset."
     )
+
     patch_array = to_numpy(result.get("patch_map"))
 
     if patch_array is not None and patch_array.size:
@@ -756,15 +759,52 @@ def render_image_report(record):
                 normalised, bins=np.linspace(0.0, 1.0, 6)
             )
 
-            histogram_df = pd.DataFrame(
-                {"Number of patch values": counts},
-                index=["0.0–0.2", "0.2–0.4", "0.4–0.6", "0.6–0.8", "0.8–1.0"],
+            bin_labels = [
+                "0.0–0.2",
+                "0.2–0.4",
+                "0.4–0.6",
+                "0.6–0.8",
+                "0.8–1.0",
+            ]
+
+            # Use Matplotlib instead of Streamlit's automatic bar-chart axis.
+            # This explicitly keeps the count axis at zero or above.
+            import matplotlib.pyplot as plt
+            from matplotlib.ticker import MaxNLocator
+
+            fig, ax = plt.subplots(figsize=(8, 4))
+
+            ax.bar(
+                bin_labels,
+                counts,
+                width=0.65,
             )
 
-            st.bar_chart(histogram_df)
+            ax.set_xlabel("Patch Evidence Strength")
+            ax.set_ylabel("Number of Patch Values")
+            ax.set_title("Local Patch Evidence Distribution")
+
+            ax.set_ylim(bottom=0)
+            ax.yaxis.set_major_locator(MaxNLocator(integer=True))
+            ax.grid(axis="y", linestyle="--", alpha=0.25)
+
+            st.pyplot(fig, use_container_width=True)
+            plt.close(fig)
+
+            histogram_df = pd.DataFrame(
+                {"Number of patch values": counts},
+                index=bin_labels,
+            )
+
+            st.dataframe(
+                histogram_df,
+                use_container_width=True,
+            )
+
             st.caption(
                 "This histogram groups the patch-map values for this image by "
-                "relative evidence strength. It is not a training-dataset histogram."
+                "relative evidence strength. The vertical axis shows non-negative "
+                "patch counts. It is not a training-dataset histogram."
             )
         else:
             st.info("No valid patch-map values were returned.")
@@ -773,7 +813,6 @@ def render_image_report(record):
 
     st.divider()
 
-    # Image pattern measurements.
     st.subheader("Image Pattern Analysis")
     spectral = result.get("spectral", {})
 
@@ -949,7 +988,6 @@ elif page == "Upload & Predict":
                 "result": result,
             }
 
-            # Keep the latest 10 predictions in this browser session.
             st.session_state.prediction_history.insert(0, record)
             st.session_state.prediction_history = (
                 st.session_state.prediction_history[:10]
@@ -968,8 +1006,6 @@ elif page == "Upload & Predict":
             st.error(f"Prediction failed: {type(error).__name__}: {error}")
             st.code(traceback.format_exc())
 
-    # Keep a compact prediction summary on this page. The full visual report and
-    # detailed charts live on the separate Image Analysis Dashboard to avoid duplication.
     latest = st.session_state.latest_prediction
     if latest is not None:
         st.divider()
