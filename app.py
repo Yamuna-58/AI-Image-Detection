@@ -1,4 +1,3 @@
-
 """AI Image Detection - Individual Image Analysis Streamlit App"""
 
 import sys
@@ -37,9 +36,144 @@ st.set_page_config(
 
 cfg = load_config(ROOT)
 
+# -------------------------------------------------------------------
+# PROFESSIONAL DASHBOARD THEME (UI ONLY - MODEL LOGIC UNCHANGED)
+# -------------------------------------------------------------------
+
+st.markdown(
+    """
+    <style>
+    @import url('https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700;800&display=swap');
+
+    html, body, [class*="css"] {
+        font-family: 'DM Sans', sans-serif;
+    }
+    .stApp {
+        background:
+            radial-gradient(circle at 10% 0%, rgba(20, 184, 166, .10), transparent 28%),
+            linear-gradient(135deg, #07111f 0%, #0b1728 55%, #101d31 100%);
+        color: #e8eef7;
+    }
+    [data-testid="stHeader"] {
+        background: rgba(7, 17, 31, .82);
+    }
+    [data-testid="stSidebar"] {
+        background: linear-gradient(180deg, #091525 0%, #101f33 100%);
+        border-right: 1px solid rgba(148, 163, 184, .16);
+    }
+    [data-testid="stSidebar"] [data-testid="stMarkdownContainer"] p {
+        color: #cbd5e1;
+    }
+    h1, h2, h3 {
+        color: #f8fafc !important;
+        letter-spacing: -.035em;
+    }
+    h1 { font-weight: 800 !important; }
+    h2, h3 { font-weight: 700 !important; }
+    p, label, span, small {
+        color: #d5deeb;
+    }
+    [data-testid="stMetric"] {
+        background: rgba(19, 36, 57, .88);
+        border: 1px solid rgba(148, 163, 184, .18);
+        border-radius: 16px;
+        padding: 17px 18px;
+        box-shadow: 0 8px 28px rgba(0,0,0,.14);
+    }
+    [data-testid="stMetricLabel"] {
+        color: #9fb2c9 !important;
+        font-weight: 600;
+    }
+    [data-testid="stMetricValue"] {
+        color: #5eead4 !important;
+        font-weight: 800;
+    }
+    [data-testid="stFileUploader"] section {
+        background: rgba(15, 31, 50, .8);
+        border: 1px dashed #3b8290;
+        border-radius: 16px;
+    }
+    [data-testid="stDataFrame"], [data-testid="stTable"] {
+        background: rgba(15, 31, 50, .72);
+        border-radius: 14px;
+    }
+    .stButton > button {
+        background: linear-gradient(90deg, #0d9488, #2563eb);
+        color: white;
+        border: 0;
+        border-radius: 10px;
+        padding: .65rem 1.2rem;
+        font-weight: 700;
+        transition: .2s ease;
+    }
+    .stButton > button:hover {
+        border: 1px solid #5eead4;
+        color: white;
+        transform: translateY(-1px);
+    }
+    div[data-baseweb="select"] > div {
+        background: #14263c;
+        border-color: #334b66;
+        border-radius: 10px;
+    }
+    hr {
+        border-color: rgba(148, 163, 184, .18);
+    }
+    [data-testid="stAlert"] {
+        border-radius: 12px;
+    }
+    .app-brand {
+        padding: 18px 16px;
+        margin: 4px 0 22px 0;
+        border-radius: 16px;
+        background: linear-gradient(135deg, rgba(13,148,136,.22), rgba(37,99,235,.20));
+        border: 1px solid rgba(94,234,212,.22);
+    }
+    .app-brand .brand-title {
+        font-size: 20px;
+        font-weight: 800;
+        color: #f8fafc;
+        margin: 0;
+    }
+    .app-brand .brand-sub {
+        color: #9fb2c9;
+        font-size: 11px;
+        letter-spacing: .12em;
+        text-transform: uppercase;
+        margin-top: 5px;
+    }
+    .top-banner {
+        padding: 14px 18px;
+        margin: 0 0 22px 0;
+        border-radius: 14px;
+        background: linear-gradient(90deg, rgba(13,148,136,.16), rgba(37,99,235,.12));
+        border: 1px solid rgba(94,234,212,.20);
+        color: #dffdfa;
+    }
+    </style>
+    """,
+    unsafe_allow_html=True,
+)
+
+st.sidebar.markdown(
+    """
+    <div class="app-brand">
+        <div class="brand-title">🔍 ImageGuard AI</div>
+        <div class="brand-sub">Image Intelligence System</div>
+    </div>
+    """,
+    unsafe_allow_html=True,
+)
+
 page = st.sidebar.radio(
-    "Navigation",
+    "WORKSPACE",
     ["Upload & Predict", "Image Analysis Dashboard", "About"],
+)
+
+st.markdown(
+    '<div class="top-banner">🛡️ <b>AI IMAGE DETECTION</b> '
+    '&nbsp; | &nbsp; Multi-scale analysis · Explainable visual evidence</div>',
+    unsafe_allow_html=True,
 )
 
 
@@ -177,8 +311,6 @@ def safe_float(value, default=0.0):
         return float(value)
     except (TypeError, ValueError, OverflowError):
         return default
-
-
 def get_probabilities(raw):
     """Return probabilities in the exact order of CLASS_NAMES."""
     if isinstance(raw, dict):
@@ -299,6 +431,47 @@ def show_process_diagram():
 
 
 # -------------------------------------------------------------------
+# DATASET-LEVEL EVALUATION (NOT PER-IMAGE METRICS)
+# -------------------------------------------------------------------
+
+def render_dataset_metrics():
+    metrics_path = P(cfg, "results") / "reports" / "metrics.json"
+    st.subheader("Model Performance on Held-Out Test Images")
+    st.caption(
+        "These are dataset-level evaluation scores from labelled test images. "
+        "They are not accuracy/precision/recall/F1 scores for the single image above."
+    )
+    if not metrics_path.exists():
+        st.info("Saved evaluation metrics were not found. Run the project's evaluation script to create results/reports/metrics.json.")
+        return
+    try:
+        import json
+        with open(metrics_path, "r", encoding="utf-8") as f:
+            metrics = json.load(f)
+        rows = []
+        for split_name in ("test_seen_generators", "test_unseen_generators"):
+            split = metrics.get(split_name, {})
+            score = split.get("proposed_3class", {})
+            if score:
+                rows.append({
+                    "Test set": split_name.replace("test_", "").replace("_", " ").title(),
+                    "Accuracy": score.get("accuracy"),
+                    "Macro precision": score.get("macro_precision"),
+                    "Macro recall": score.get("macro_recall"),
+                    "Macro F1": score.get("macro_f1"),
+                })
+        if not rows:
+            st.info("The metrics file does not contain the expected 3-class test scores.")
+            return
+        df = pd.DataFrame(rows).set_index("Test set")
+        st.dataframe(df.style.format("{:.3f}"), use_container_width=True)
+        st.bar_chart(df)
+        st.caption("Higher values are better. Macro scores give equal weight to each class.")
+    except Exception as exc:
+        st.warning(f"Could not read saved model evaluation metrics: {exc}")
+
+
+# -------------------------------------------------------------------
 # INDIVIDUAL IMAGE REPORT
 # -------------------------------------------------------------------
 
@@ -308,7 +481,9 @@ def render_image_report(record):
     confidence = get_confidence(result)
     probabilities = probabilities_as_percent(result.get("probs", []))
 
-    # Always convert model image output (PIL, NumPy or tensor) to PIL.
+    # Keep the original upload as the source of truth. The detector may resize
+    # very small images before analysis, so preserve and label both versions.
+    source_image = Image.open(BytesIO(record["image_bytes"])).convert("RGB")
     image = to_pil_image(result.get("image"), record["image_bytes"])
 
     st.subheader("Prediction")
@@ -333,13 +508,31 @@ def render_image_report(record):
         "It is not a guarantee that the image is genuine or that the prediction is correct."
     )
 
+    st.markdown("**Analysis flow**")
+    flow_cols = st.columns(5)
+    flow_steps = [("1 · Upload", "Your image"), ("2 · Prepare", "Resize / tiles"),
+                  ("3 · Analyse", "Global + local patterns"), ("4 · Predict", "3 class scores"),
+                  ("5 · Explain", "Heatmap + patch map")]
+    for col, (heading, detail) in zip(flow_cols, flow_steps):
+        with col:
+            st.markdown(
+                f"<div style='border:1px solid #477080;border-radius:10px;padding:10px;text-align:center;min-height:78px'>"
+                f"<b>{heading}</b><br><small>{detail}</small></div>",
+                unsafe_allow_html=True,
+            )
+
     st.divider()
 
     # Uploaded image and class probabilities.
     st.subheader("Uploaded Image and Class Probabilities")
     left, right = st.columns([1, 1])
     with left:
-        st.image(image, caption=record["filename"], use_container_width=True)
+        st.image(
+            source_image,
+            caption=f"Original uploaded file: {record['filename']}",
+            use_container_width=True,
+        )
+        st.caption("This is the exact image file selected by you.")
 
     with right:
         probability_df = pd.DataFrame(
@@ -357,46 +550,93 @@ def render_image_report(record):
 
     st.divider()
 
-    # Prediction explanation.
+    # Plain-language explanation for a non-technical reader.
     st.subheader("Why Did the System Give This Result?")
-    if result.get("uncertain", False):
+    top_index = int(np.argmax(probabilities)) if probabilities else 0
+    top_class = CLASS_NAMES[top_index] if probabilities else str(result.get("top_class", "UNKNOWN"))
+    top_probability = probabilities[top_index] if probabilities else confidence
+    threshold = safe_float(result.get("threshold", 0.5), 0.5) * 100.0
+    second_probability = sorted(probabilities, reverse=True)[1] if len(probabilities) > 1 else 0.0
+    gap = top_probability - second_probability
+
+    st.markdown("**In simple English:**")
+    if result.get("uncertain", False) or label == "UNCERTAIN":
         st.warning(
-            "The model's result is below its selected confidence threshold. "
-            "Please interpret this prediction cautiously."
+            f"The model's strongest guess is **{top_class}** ({top_probability:.1f}%). "
+            f"That score is below the {threshold:.1f}% confidence rule, so the system "
+            "does not make a firm decision and shows **UNCERTAIN** instead."
+        )
+    else:
+        st.info(
+            f"The model selected **{label}** because it received the highest class score "
+            f"({top_probability:.1f}%). This is a model estimate, not proof."
         )
 
-    explanations = safe_explanation(result)
-    if explanations:
-        for line in explanations:
-            st.markdown(line)
-    else:
-        st.info("No additional written explanation was returned for this image.")
+    if probabilities:
+        st.markdown(
+            f"The next strongest class is **{CLASS_NAMES[int(np.argsort(probabilities)[-2])]} ** "
+            f"at {second_probability:.1f}%. The difference between the top two scores is "
+            f"{gap:.1f} percentage points. A small gap means the model found the classes "
+            "hard to separate."
+        )
+    st.markdown(
+        "**What the image evidence means:** Grad-CAM highlights areas used by the "
+        "global real-versus-AI analysis. The patch map highlights local areas with "
+        "AI-like patterns. These highlights can support review, but they do not prove "
+        "that those pixels were edited."
+    )
+    st.caption(
+        "Important: confidence is not accuracy. Accuracy, precision, recall and F1 "
+        "need known correct labels for a group of test images; they cannot be calculated "
+        "for one uploaded image when its true label is unknown."
+    )
 
     st.divider()
 
-    # Visual evidence.
-    st.subheader("Visual Evidence")
-    a, b, c = st.columns(3)
+    # Visual evidence: clearly identify the source upload and the exact
+    # image representation used by the detector for overlays.
+    st.subheader("Visual Evidence — Generated From Your Uploaded Image")
+    st.info(
+        f"Source file: {record['filename']} | "
+        f"Original size: {source_image.width} × {source_image.height}px | "
+        f"Analysed size: {image.width} × {image.height}px"
+    )
+    a, b, c, dcol = st.columns(4)
 
     with a:
-        st.image(image, caption="Original Image", use_container_width=True)
-        st.caption("The image selected and uploaded by the user.")
+        st.image(
+            source_image,
+            caption="1. Original uploaded image",
+            use_container_width=True,
+        )
+        st.caption("Unmodified image selected by you.")
 
     with b:
+        st.image(
+            image,
+            caption="2. Image representation analysed by the model",
+            use_container_width=True,
+        )
+        st.caption(
+            "This is the image array returned by the detector. "
+            "It may be resized for analysis when the source image is too small."
+        )
+
+    with c:
         gradcam_overlay = get_overlay(image, result.get("gradcam"))
         if gradcam_overlay is not None:
             st.image(
                 gradcam_overlay,
-                caption="Grad-CAM Explanation",
+                caption="3. Grad-CAM on the analysed image",
                 use_container_width=True,
             )
             st.caption(
-                "Highlights areas that influenced the global REAL-versus-AI analysis."
+                "Highlights areas influencing the global REAL-versus-AI analysis."
             )
         else:
             st.info("Grad-CAM evidence is unavailable for this image.")
 
-    with c:
+    with dcol:
         label_is_mixed = label in ("AI-EDITED/MIXED", "AI-MIXED")
         boxes = result.get("boxes", []) if label_is_mixed else []
         patch_overlay = get_overlay(
@@ -405,12 +645,12 @@ def render_image_report(record):
         if patch_overlay is not None:
             st.image(
                 patch_overlay,
-                caption="Local Patch Evidence",
+                caption="4. Local patch evidence on the analysed image",
                 use_container_width=True,
             )
             st.caption(
-                "Brighter areas indicate stronger patch-level evidence. "
-                "Red boxes mark candidate regions when available for an AI-MIXED result."
+                "Brighter areas indicate patch-level AI-like evidence. "
+                "Red boxes are candidate regions only when available for an AI-MIXED result."
             )
         else:
             st.info("Local patch evidence is unavailable for this image.")
@@ -423,7 +663,11 @@ def render_image_report(record):
     st.divider()
 
     # Tile-wise analysis and curve.
-    st.subheader("Image Tile Analysis")
+    st.subheader("Image Tile Analysis — This Uploaded Image Only")
+    st.caption(
+        f"Each tile below comes from the analysed representation of {record['filename']}; "
+        "these are not training-dataset examples."
+    )
     tiles = result.get("tiles", [])
 
     if tiles:
@@ -485,11 +729,14 @@ def render_image_report(record):
 
     else:
         st.info("Individual tile predictions were not returned for this image.")
-
     st.divider()
 
     # Patch-map histogram.
-    st.subheader("Local Patch Evidence Histogram")
+    st.subheader("Local Patch Evidence Histogram — This Uploaded Image Only")
+    st.caption(
+        f"Histogram values are calculated from the patch map for {record['filename']}, "
+        "not from the training dataset."
+    )
     patch_array = to_numpy(result.get("patch_map"))
 
     if patch_array is not None and patch_array.size:
@@ -589,15 +836,20 @@ if page == "Image Analysis Dashboard":
     )
 
     history = st.session_state.prediction_history
+    latest = st.session_state.latest_prediction or (
+        history[0] if history else None
+    )
 
-    if not history:
+    if latest is None:
         st.info(
             "No prediction is available. Open Upload & Predict, upload an image "
             "and click Predict."
         )
     else:
         st.subheader("Latest Image Report")
-        render_image_report(history[0])
+        render_image_report(latest)
+        st.divider()
+        render_dataset_metrics()
 
         if len(history) > 1:
             st.divider()
@@ -716,6 +968,32 @@ elif page == "Upload & Predict":
             st.error(f"Prediction failed: {type(error).__name__}: {error}")
             st.code(traceback.format_exc())
 
+    # Keep a compact prediction summary on this page. The full visual report and
+    # detailed charts live on the separate Image Analysis Dashboard to avoid duplication.
+    latest = st.session_state.latest_prediction
+    if latest is not None:
+        st.divider()
+        st.subheader("Latest Prediction")
+        st.caption(f"{latest['filename']} · {latest['time']}")
+        latest_result = latest["result"]
+        latest_probs = probabilities_as_percent(latest_result.get("probs", []))
+        cc1, cc2 = st.columns(2)
+        cc1.metric("Result", latest["label"])
+        cc2.metric("Confidence", f"{latest['confidence']:.1f}%")
+        if latest_probs:
+            st.bar_chart(pd.DataFrame({"Probability (%)": latest_probs}, index=CLASS_NAMES))
+            top_i = int(np.argmax(latest_probs))
+            top_name = CLASS_NAMES[top_i]
+            if latest_result.get("uncertain", False):
+                st.warning(
+                    f"The strongest model guess is {top_name} ({latest_probs[top_i]:.1f}%), "
+                    f"but it is below the {safe_float(latest_result.get('threshold', 0.5))*100:.1f}% "
+                    "confidence rule. The system therefore reports UNCERTAIN."
+                )
+            else:
+                st.info(f"The model selected {latest['label']} because it had the highest score.")
+        st.info("Open **Image Analysis Dashboard** for the full explanation, original image, heatmaps, tile charts and patch histogram.")
+
 
 # -------------------------------------------------------------------
 # ABOUT PAGE
@@ -739,6 +1017,8 @@ else:
           reliable class prediction.
 
         ### Visual explanations
+        All prediction visuals, tile charts and patch histograms are generated from
+        the image uploaded in the current browser session. They are not training images.
         - **Grad-CAM:** Highlights areas influencing the global REAL-versus-AI analysis.
         - **Local patch map:** Shows AI-like patterns across smaller image regions.
         - **Red boxes:** Show candidate regions when an AI-MIXED prediction has
